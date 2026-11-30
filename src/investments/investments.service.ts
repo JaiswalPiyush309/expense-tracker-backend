@@ -312,6 +312,60 @@ export class InvestmentsService {
     );
     const totalReturns = unrealizedPnl + realizedPnl;
 
+    // Aggregate MTF interest and BUY/SELL charges & taxes in a single query
+    const feeRows = await this.investmentTransactionRepository
+      .createQueryBuilder("tx")
+      .select("tx.tradeType", "tradeType")
+      .addSelect("COALESCE(SUM(tx.chargesAndTaxes), 0)", "total")
+      .where("tx.userId = :userId", { userId })
+      .andWhere("tx.tradeType IN (:...types)", {
+        types: [TradeType.MTF_INTEREST, TradeType.BUY, TradeType.SELL],
+      })
+      .groupBy("tx.tradeType")
+      .getRawMany<{ tradeType: TradeType; total: string }>();
+
+    const feeByType = new Map<TradeType, number>(
+      feeRows.map((row) => [row.tradeType, Number(row.total ?? 0)]),
+    );
+    const totalMtfInterest = feeByType.get(TradeType.MTF_INTEREST) ?? 0;
+    const buyCharges = feeByType.get(TradeType.BUY) ?? 0;
+    const sellCharges = feeByType.get(TradeType.SELL) ?? 0;
+    const totalTradeCharges = buyCharges + sellCharges;
+
+    // Aggregate net dividends received
+    const dividendRow = await this.investmentTransactionRepository
+      .createQueryBuilder("tx")
+      .select(
+        "COALESCE(SUM(COALESCE(tx.executionPrice, 0) * COALESCE(tx.quantity, 1) - COALESCE(tx.chargesAndTaxes, 0)), 0)",
+        "total",
+      )
+      .where("tx.userId = :userId", { userId })
+      .andWhere("tx.tradeType = :tradeType", { tradeType: TradeType.DIVIDEND })
+      .getRawOne<{ total: string }>();
+
+    const totalDividends = Number(dividendRow?.total ?? 0);
+
+    // Aggregate open MTF borrowed principal from transactions
+    const mtfBorrowRow = await this.dataSource
+      .getRepository(Transaction)
+      .createQueryBuilder("t")
+      .select("COUNT(*)", "count")
+      .addSelect("COALESCE(SUM(t.remainingAmount), 0)", "outstanding")
+      .where("t.userId = :userId", { userId })
+      .andWhere("t.type = :type", { type: TransactionType.BORROW })
+      .andWhere("t.settlementStatus IN (:...statuses)", {
+        statuses: ["OPEN", "PARTIAL"],
+      })
+      .andWhere("t.counterpartyName ILIKE :cp", { cp: "%MTF%" })
+      .getRawOne<{ count: string; outstanding: string }>();
+
+    const mtfBorrowedOutstanding = Number(mtfBorrowRow?.outstanding ?? 0);
+    const mtfOpenLoansCount = Number(mtfBorrowRow?.count ?? 0);
+
+    // Net returns after MTF interest, buy charges (sell charges already deducted from realizedPnl), plus dividends
+    const netReturnsAfterCosts =
+      totalReturns + totalDividends - totalMtfInterest - buyCharges;
+
     // Format Asset Allocation for the frontend
     const assetAllocation = Array.from(allocationMap.entries())
       .map(([category, value]) => ({
@@ -378,6 +432,14 @@ export class InvestmentsService {
         todaysPnl,
         activePositionsCount: holdings.length,
         closedPositionsCount: sellTransactions.length,
+        totalMtfInterest,
+        buyCharges,
+        sellCharges,
+        totalTradeCharges,
+        totalDividends,
+        mtfBorrowedOutstanding,
+        mtfOpenLoansCount,
+        netReturnsAfterCosts,
       },
       assetAllocation,
       portfolioGrowth,

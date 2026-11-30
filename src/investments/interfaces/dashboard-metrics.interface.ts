@@ -46,6 +46,14 @@ export interface ShareMarketDashboardDTO {
     todaysPnl: number | null; // Null until daily market data is available
     activePositionsCount: number;
     closedPositionsCount: number;
+    totalMtfInterest: number;
+    buyCharges: number;
+    sellCharges: number;
+    totalTradeCharges: number;
+    totalDividends: number;
+    mtfBorrowedOutstanding: number;
+    mtfOpenLoansCount: number;
+    netReturnsAfterCosts: number;
   };
   assetAllocation: AssetAllocationDTO[];
   portfolioGrowth: ChartDataPointDTO[];
