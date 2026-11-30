@@ -327,10 +327,36 @@ export class InvestmentsService {
     const feeByType = new Map<TradeType, number>(
       feeRows.map((row) => [row.tradeType, Number(row.total ?? 0)]),
     );
-    const totalMtfInterest = feeByType.get(TradeType.MTF_INTEREST) ?? 0;
+    const mtfInterestFromInvTx = feeByType.get(TradeType.MTF_INTEREST) ?? 0;
     const buyCharges = feeByType.get(TradeType.BUY) ?? 0;
     const sellCharges = feeByType.get(TradeType.SELL) ?? 0;
     const totalTradeCharges = buyCharges + sellCharges;
+
+    // Include legacy/direct MTF interest EXPENSE rows from `transactions` that don't have
+    // a paired MTF_INTEREST row in `investment_transactions` (avoids double-counting).
+    const mtfTxRow = await this.dataSource
+      .getRepository(Transaction)
+      .createQueryBuilder("t")
+      .select("COALESCE(SUM(t.amount), 0)", "total")
+      .where("t.userId = :userId", { userId })
+      .andWhere("t.type = :type", { type: TransactionType.EXPENSE })
+      .andWhere("(t.merchant ILIKE :pattern OR t.note ILIKE :pattern)", {
+        pattern: "%MTF%interest%",
+      })
+      .andWhere(
+        `NOT EXISTS (
+          SELECT 1 FROM "investment_transactions" it
+          WHERE it."userId" = t."userId"
+            AND it."tradeType" = :mtfType
+            AND it."chargesAndTaxes" = t."amount"
+            AND it."tradeDate" = t."transactionDate"
+        )`,
+        { mtfType: TradeType.MTF_INTEREST },
+      )
+      .getRawOne<{ total: string }>();
+
+    const totalMtfInterest =
+      mtfInterestFromInvTx + Number(mtfTxRow?.total ?? 0);
 
     // Aggregate net dividends received
     const dividendRow = await this.investmentTransactionRepository
