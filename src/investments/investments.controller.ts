@@ -74,6 +74,11 @@ export class InvestmentsController {
     return this.investmentsService.getDashboardMetrics(user.userId);
   }
 
+  @Get("mtf-interest")
+  async getMtfInterestTransactions(@CurrentUser() user: AuthUser) {
+    return this.investmentsService.getMtfInterestTransactions(user.userId);
+  }
+
   @Get("holdings")
   async getHoldings(
     @CurrentUser() user: AuthUser,

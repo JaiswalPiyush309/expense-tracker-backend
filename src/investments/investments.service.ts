@@ -22,7 +22,11 @@ import {
 } from "./interfaces/dashboard-metrics.interface.js";
 import { PortfolioHoldingsResponseDTO } from "./interfaces/portfolio-holdings.interface.js";
 import { Account } from "../accounts/entities/account.entity.js";
-import { Transaction, TransactionType } from "../transactions/entities/transaction.entity.js";
+import {
+  Transaction,
+  TransactionType,
+} from "../transactions/entities/transaction.entity.js";
+import { Category, CategoryType } from "../categories/entities/category.entity.js";
 
 @Injectable()
 export class InvestmentsService {
@@ -53,7 +57,19 @@ export class InvestmentsService {
       if (dto.tradeType === TradeType.MTF_INTEREST) {
         this.assertNonNegativeNumber(dto.chargesAndTaxes, "chargesAndTaxes");
 
-        await this.applyWalletFlow(manager, dto, Number(dto.chargesAndTaxes), false, "MTF interest");
+        const mtfCategoryId = await this.findMtfExpenseCategoryId(
+          manager,
+          dto.userId,
+        );
+
+        await this.applyWalletFlow(
+          manager,
+          dto,
+          Number(dto.chargesAndTaxes),
+          false,
+          "MTF interest",
+          mtfCategoryId,
+        );
 
         const interestTx = manager.create(InvestmentTransaction, {
           userId: dto.userId,
@@ -73,8 +89,10 @@ export class InvestmentsService {
         this.assertNonNegativeNumber(dto.executionPrice, "executionPrice");
         this.assertNonNegativeNumber(dto.chargesAndTaxes, "chargesAndTaxes");
         await this.applyWalletFlow(
-          manager, dto,
-          Number(dto.executionPrice) * Number(dto.quantity) - Number(dto.chargesAndTaxes ?? 0),
+          manager,
+          dto,
+          Number(dto.executionPrice) * Number(dto.quantity) -
+            Number(dto.chargesAndTaxes ?? 0),
           true,
           `Dividend — ${tickerSymbol}`,
         );
@@ -150,7 +168,9 @@ export class InvestmentsService {
       await this.applyWalletFlow(
         manager,
         dto,
-        dto.tradeType === TradeType.BUY ? cashAmount : quantity * executionPrice - chargesAndTaxes,
+        dto.tradeType === TradeType.BUY
+          ? cashAmount
+          : quantity * executionPrice - chargesAndTaxes,
         dto.tradeType === TradeType.SELL,
         `${dto.tradeType === TradeType.BUY ? "Share purchase" : "Share sale"} — ${tickerSymbol}`,
       );
@@ -229,12 +249,27 @@ export class InvestmentsService {
     });
   }
 
+  private async findMtfExpenseCategoryId(
+    manager: import("typeorm").EntityManager,
+    userId: string,
+  ): Promise<string | null> {
+    const categories = await manager
+      .createQueryBuilder(Category, "c")
+      .where("c.type = :type", { type: CategoryType.EXPENSE })
+      .andWhere("(c.userId = :userId OR c.userId IS NULL)", { userId })
+      .andWhere("LOWER(TRIM(c.name)) = :name", { name: "groww mtf" })
+      .orderBy("CASE WHEN c.userId = :userId THEN 0 ELSE 1 END", "ASC")
+      .getMany();
+    return categories[0]?.id ?? null;
+  }
+
   private async applyWalletFlow(
     manager: import("typeorm").EntityManager,
     dto: CreateTradeDTO,
     amount: number,
     isIncome: boolean,
     note: string,
+    categoryId: string | null = null,
   ): Promise<void> {
     if (!dto.accountId) return;
     if (!Number.isFinite(amount) || amount < 0) {
@@ -248,14 +283,41 @@ export class InvestmentsService {
     if (!account) throw new NotFoundException("Selected wallet was not found.");
     account.balance = Number(account.balance) + (isIncome ? amount : -amount);
     await manager.save(Account, account);
-    await manager.save(Transaction, manager.create(Transaction, {
-      userId: dto.userId,
-      accountId: account.id,
-      type: isIncome ? TransactionType.INCOME : TransactionType.EXPENSE,
-      amount,
-      transactionDate: new Date(dto.tradeDate),
-      merchant: dto.broker ?? "Groww",
-      note,
+    await manager.save(
+      Transaction,
+      manager.create(Transaction, {
+        userId: dto.userId,
+        accountId: account.id,
+        categoryId,
+        type: isIncome ? TransactionType.INCOME : TransactionType.EXPENSE,
+        amount,
+        transactionDate: new Date(dto.tradeDate),
+        merchant: dto.broker ?? "Groww",
+        note,
+      }),
+    );
+  }
+
+  async getMtfInterestTransactions(userId: string) {
+    const rows = await this.investmentTransactionRepository.find({
+      where: { userId, tradeType: TradeType.MTF_INTEREST },
+      relations: ["account"],
+      order: { tradeDate: "DESC" },
+    });
+
+    return rows.map((tx) => ({
+      id: tx.id,
+      amount: Number(tx.chargesAndTaxes ?? 0),
+      tradeDate: tx.tradeDate,
+      broker: tx.broker,
+      accountId: tx.accountId,
+      account: tx.account
+        ? {
+            id: tx.account.id,
+            name: tx.account.name,
+            accountNumberLast4: tx.account.accountNumberLast4 ?? null,
+          }
+        : null,
     }));
   }
 
@@ -332,28 +394,28 @@ export class InvestmentsService {
     const sellCharges = feeByType.get(TradeType.SELL) ?? 0;
     const totalTradeCharges = buyCharges + sellCharges;
 
-    // Include legacy/direct MTF interest EXPENSE rows from `transactions` that don't have
-    // a paired MTF_INTEREST row in `investment_transactions` (avoids double-counting).
-    const mtfTxRow = await this.dataSource
-      .getRepository(Transaction)
-      .createQueryBuilder("t")
-      .select("COALESCE(SUM(t.amount), 0)", "total")
-      .where("t.userId = :userId", { userId })
-      .andWhere("t.type = :type", { type: TransactionType.EXPENSE })
-      .andWhere("(t.merchant ILIKE :pattern OR t.note ILIKE :pattern)", {
-        pattern: "%MTF%interest%",
-      })
-      .andWhere(
-        `NOT EXISTS (
+      // Include legacy/direct MTF interest EXPENSE rows from `transactions` that don't have
+      // a paired MTF_INTEREST row in `investment_transactions` (avoids double-counting).
+      const mtfTxRow = await this.dataSource
+        .getRepository(Transaction)
+        .createQueryBuilder("t")
+        .select("COALESCE(SUM(t.amount), 0)", "total")
+        .where("t.userId = :userId", { userId })
+        .andWhere("t.type = :type", { type: TransactionType.EXPENSE })
+        .andWhere("(t.merchant ILIKE :pattern OR t.note ILIKE :pattern)", {
+          pattern: "%MTF%interest%",
+        })
+        .andWhere(
+          `NOT EXISTS (
           SELECT 1 FROM "investment_transactions" it
           WHERE it."userId" = t."userId"
             AND it."tradeType" = :mtfType
             AND it."chargesAndTaxes" = t."amount"
             AND it."tradeDate" = t."transactionDate"
         )`,
-        { mtfType: TradeType.MTF_INTEREST },
-      )
-      .getRawOne<{ total: string }>();
+          { mtfType: TradeType.MTF_INTEREST },
+        )
+        .getRawOne<{ total: string }>();
 
     const totalMtfInterest =
       mtfInterestFromInvTx + Number(mtfTxRow?.total ?? 0);
