@@ -499,12 +499,18 @@ export class InvestmentsService {
       }),
     );
 
-    // 6. Top 5 holdings by investedAmount DESC
-    const topHoldingsRaw = await this.investmentHoldingRepository.find({
-      where: { userId },
-      order: { investedAmount: "DESC" },
-      take: 5,
-    });
+    // 6. Top 5 active holdings (quantity > 0) by investedAmount DESC
+    const topHoldingsRaw = await this.investmentHoldingRepository
+      .createQueryBuilder("h")
+      .where("h.userId = :userId", { userId })
+      .andWhere("(COALESCE(h.deliveryQuantity, 0) + COALESCE(h.mtfQuantity, 0)) > 0")
+      .orderBy("h.investedAmount", "DESC")
+      .take(5)
+      .getMany();
+
+    const activePositionsCount = holdings.filter(
+      (h) => Number(h.deliveryQuantity) + Number(h.mtfQuantity) > 0,
+    ).length;
 
     const topHoldings: HoldingResponseDTO[] = topHoldingsRaw.map((h) =>
       this.mapHoldingToDTO(h),
@@ -518,7 +524,7 @@ export class InvestmentsService {
         realizedPnl,
         unrealizedPnl,
         todaysPnl,
-        activePositionsCount: holdings.length,
+        activePositionsCount,
         closedPositionsCount: sellTransactions.length,
         totalMtfInterest,
         buyCharges,
@@ -588,12 +594,14 @@ export class InvestmentsService {
     }));
   }
 
-  // Public: get all holdings for a user mapped to HoldingResponseDTO
+  // Public: get all active holdings (qty > 0) for a user mapped to HoldingResponseDTO
   async getHoldings(userId: string): Promise<HoldingResponseDTO[]> {
-    const holdings = await this.investmentHoldingRepository.find({
-      where: { userId },
-      order: { investedAmount: "DESC" },
-    });
+    const holdings = await this.investmentHoldingRepository
+      .createQueryBuilder("h")
+      .where("h.userId = :userId", { userId })
+      .andWhere("(COALESCE(h.deliveryQuantity, 0) + COALESCE(h.mtfQuantity, 0)) > 0")
+      .orderBy("h.investedAmount", "DESC")
+      .getMany();
 
     return holdings.map((h) => this.mapHoldingToDTO(h));
   }
