@@ -79,6 +79,11 @@ export class InvestmentsController {
     return this.investmentsService.getMtfInterestTransactions(user.userId);
   }
 
+  @Get("profit-loss")
+  async getProfitLoss(@CurrentUser() user: AuthUser) {
+    return this.investmentsService.getProfitLoss(user.userId);
+  }
+
   @Get("holdings")
   async getHoldings(
     @CurrentUser() user: AuthUser,

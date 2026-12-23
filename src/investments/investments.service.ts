@@ -321,6 +321,84 @@ export class InvestmentsService {
     }));
   }
 
+  async getProfitLoss(userId: string) {
+    const sellTransactions = await this.investmentTransactionRepository.find({
+      where: { userId, tradeType: TradeType.SELL },
+      relations: ["holding"],
+      order: { tradeDate: "DESC" },
+    });
+
+    const trades = sellTransactions.map((tx) => {
+      const quantity = Number(tx.quantity ?? 0);
+      const sellPrice = Number(tx.executionPrice ?? 0);
+      const sellValue = quantity * sellPrice;
+      const chargesAndTaxes = Number(tx.chargesAndTaxes ?? 0);
+      const netPnl = tx.realizedPnl === null ? null : Number(tx.realizedPnl);
+      const grossPnl = netPnl === null ? null : netPnl + chargesAndTaxes;
+      const buyCost = grossPnl === null ? null : sellValue - grossPnl;
+      const buyAvgPrice =
+        buyCost !== null && quantity > 0 ? buyCost / quantity : null;
+      const returnPercent =
+        buyCost !== null && buyCost > 0 && netPnl !== null
+          ? (netPnl / buyCost) * 100
+          : null;
+
+      return {
+        id: tx.id,
+        tradeDate: tx.tradeDate,
+        tickerSymbol:
+          tx.holding?.tickerSymbol ?? tx.holding?.name ?? "Unknown",
+        companyName:
+          tx.holding?.name ?? tx.holding?.tickerSymbol ?? "Unknown",
+        segment: tx.segment ?? TradeSegment.DELIVERY,
+        broker: tx.broker ?? "Groww",
+        quantity,
+        buyAvgPrice,
+        buyCost,
+        sellPrice,
+        sellValue,
+        chargesAndTaxes,
+        grossPnl,
+        netPnl,
+        returnPercent,
+      };
+    });
+
+    let totalSellValue = 0;
+    let totalBuyCost = 0;
+    let totalChargesAndTaxes = 0;
+    let totalGrossPnl = 0;
+    let totalNetPnl = 0;
+    let winningTrades = 0;
+    let losingTrades = 0;
+
+    for (const trade of trades) {
+      totalSellValue += trade.sellValue;
+      totalChargesAndTaxes += trade.chargesAndTaxes;
+      if (trade.buyCost !== null) totalBuyCost += trade.buyCost;
+      if (trade.grossPnl !== null) totalGrossPnl += trade.grossPnl;
+      if (trade.netPnl !== null) {
+        totalNetPnl += trade.netPnl;
+        if (trade.netPnl >= 0) winningTrades++;
+        else losingTrades++;
+      }
+    }
+
+    return {
+      summary: {
+        totalTrades: trades.length,
+        winningTrades,
+        losingTrades,
+        totalSellValue,
+        totalBuyCost,
+        totalGrossPnl,
+        totalChargesAndTaxes,
+        totalNetPnl,
+      },
+      trades,
+    };
+  }
+
   async getDashboardMetrics(userId: string): Promise<ShareMarketDashboardDTO> {
     // 1. Fetch Current Holdings
     const holdings = await this.investmentHoldingRepository.find({
